@@ -1,0 +1,354 @@
+#' ---
+#' title: "STA 4164 Project 1: Graduate Admissions Analysis"
+#' author: "Akshat Guduru"
+#' output:
+#'   word_document:
+#'     toc: true
+#'     number_sections: true
+#' ---
+
+# Load required packages ------------------------------------------------------
+suppressPackageStartupMessages({
+  library(tidyverse)  # data wrangling + plotting
+  library(broom)      # tidying model outputs
+  library(car)        # regression diagnostics (Durbin-Watson, VIF)
+})
+
+# Helper utilities -----------------------------------------------------------
+sample_skewness <- function(x) {
+  x <- x[is.finite(x)]
+  if (length(x) < 3) return(NA_real_)
+  s <- sd(x)
+  if (is.na(s) || s == 0) return(0)
+  mean(((x - mean(x)) / s)^3)
+}
+
+# Part 1: Exploratory Analysis ------------------------------------------------
+
+# Task 1: Load the dataset ----------------------------------------------------
+data_path <- "Grad_Admission.csv"
+stopifnot("Data file not found; check working directory." = file.exists(data_path))
+
+graduate_raw <- read_csv(data_path, show_col_types = FALSE)
+grad_admissions <- graduate_raw %>%
+  select(-ID) %>%                     # drop identifier column
+  mutate(across(everything(), as.numeric))
+
+glimpse(grad_admissions)
+
+# Task 2: Inspect the first 10 observations -----------------------------------
+first_ten <- head(grad_admissions, 10)
+print(first_ten)
+
+# Task 3: Summary statistics for GRE, CGPA, and Chance ------------------------
+summary_stats <- grad_admissions %>%
+  select(GRE, CGPA, Chance) %>%
+  pivot_longer(everything(), names_to = "Variable", values_to = "Value") %>%
+  group_by(Variable) %>%
+  summarise(
+    Min = min(Value),
+    Q1 = quantile(Value, 0.25),
+    Median = median(Value),
+    Mean = mean(Value),
+    Q3 = quantile(Value, 0.75),
+    Max = max(Value),
+    .groups = "drop"
+  )
+
+print(summary_stats)
+
+# Task 4: Histograms for Chance, CGPA, GRE, TOEFL -----------------------------
+hist_vars <- c("Chance", "CGPA", "GRE", "TOEFL")
+hist_plot <- grad_admissions %>%
+  pivot_longer(all_of(hist_vars), names_to = "Variable", values_to = "Value") %>%
+  ggplot(aes(x = Value)) +
+  geom_histogram(fill = "#2C7FB8", color = "white", bins = 25) +
+  facet_wrap(~ Variable, scales = "free_x") +
+  labs(
+    title = "Histograms for Selected Variables",
+    x = "Value",
+    y = "Count"
+  ) +
+  theme_minimal()
+
+print(hist_plot)
+
+# Comment on histogram shapes using sample skewness
+hist_characteristics <- grad_admissions %>%
+  summarise(across(all_of(hist_vars), sample_skewness)) %>%
+  pivot_longer(everything(), names_to = "Variable", values_to = "Skewness") %>%
+  mutate(
+    Shape = case_when(
+      is.na(Skewness) ~ "undetermined",
+      abs(Skewness) <= 0.3 ~ "roughly symmetric",
+      Skewness < 0 ~ "left-skewed",
+      TRUE ~ "right-skewed"
+    ),
+    Comment = case_when(
+      is.na(Skewness) ~ "Skewness unavailable due to constant values.",
+      Shape == "left-skewed" ~ "Scores cluster near the upper bound with a longer lower tail.",
+      Shape == "right-skewed" ~ "Lower scores dominate with a longer upper tail.",
+      TRUE ~ "Distribution is close to normal with mild dispersion differences."
+    )
+  )
+
+print(hist_characteristics)
+
+message("\nTask 4 observations on distributional shape:")
+for (i in seq_len(nrow(hist_characteristics))) {
+  row <- hist_characteristics[i, ]
+  message(sprintf(
+    "%s: skewness = %.3f (%s). %s",
+    row$Variable, row$Skewness, row$Shape, row$Comment
+  ))
+}
+
+# Part 2: Regression Analysis -------------------------------------------------
+
+# Task 5: Scatter plots vs Chance ---------------------------------------------
+predictors <- c("GRE", "TOEFL", "Urate", "SOP", "LOR", "CGPA")
+scatter_plot <- grad_admissions %>%
+  pivot_longer(all_of(predictors), names_to = "Variable", values_to = "Value") %>%
+  ggplot(aes(x = Value, y = Chance)) +
+  geom_point(alpha = 0.6, color = "#1F78B4") +
+  geom_smooth(method = "lm", se = FALSE, color = "#E6550D", linewidth = 0.6) +
+  facet_wrap(~ Variable, scales = "free_x") +
+  labs(
+    title = "Predictor vs. Chance of Admission",
+    x = "Predictor Value",
+    y = "Chance of Admission"
+  ) +
+  theme_minimal()
+
+print(scatter_plot)
+
+# Task 6: Initial conclusions from scatterplots --------------------------------
+correlations <- grad_admissions %>%
+  select(all_of(predictors), Chance) %>%
+  cor()
+
+chance_cor <- correlations["Chance", predictors] %>%
+  enframe(name = "Variable", value = "Correlation") %>%
+  mutate(AbsCorrelation = abs(Correlation)) %>%
+  arrange(desc(AbsCorrelation))
+
+message("\nTask 6 initial conclusions:")
+message("CGPA, GRE, and TOEFL show the steepest positive trends with Chance; Urate, SOP, and LOR rise more gradually.")
+message(sprintf(
+  "Absolute correlations range from %.3f to %.3f, confirming broadly linear positive relationships.",
+  min(chance_cor$AbsCorrelation), max(chance_cor$AbsCorrelation)
+))
+
+# Task 7: Validate regression assumptions -------------------------------------
+# 7a: Fit the full multiple regression model.
+full_model <- lm(Chance ~ GRE + TOEFL + Urate + SOP + LOR + CGPA,
+                 data = grad_admissions)
+print(summary(full_model))
+
+# 7b: Linearity & homoscedasticity via residuals vs fitted plot.
+full_augmented <- augment(full_model)
+resid_vs_fitted_plot <- ggplot(full_augmented, aes(x = .fitted, y = .resid)) +
+  geom_point(alpha = 0.6, color = "#2B8CBE") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray40") +
+  labs(
+    title = "Residuals vs. Fitted Values",
+    x = "Fitted Value",
+    y = "Residual"
+  ) +
+  theme_minimal()
+
+print(resid_vs_fitted_plot)
+
+# 7c: Normal Q-Q plot for residuals.
+qq_plot <- ggplot(full_augmented, aes(sample = .resid)) +
+  stat_qq(color = "#1B9E77") +
+  stat_qq_line(color = "#D95F02") +
+  labs(title = "Normal Q-Q Plot of Residuals") +
+  theme_minimal()
+
+print(qq_plot)
+
+# 7d: Durbin-Watson test for residual independence.
+dw_test <- durbinWatsonTest(full_model)
+print(dw_test)
+
+# 7e: Variance inflation factors for multicollinearity.
+vif_values <- vif(full_model)
+print(vif_values)
+
+# 7f: Summarise assumption checks.
+linearity_test <- lm(.resid ~ .fitted + I(.fitted^2), data = full_augmented)
+linearity_p <- summary(linearity_test)$coefficients["I(.fitted^2)", "Pr(>|t|)"]
+ncv <- ncvTest(full_model)
+shapiro_res <- shapiro.test(residuals(full_model))
+assumption_summary <- tribble(
+  ~Assumption, ~Diagnostic_Result, ~Conclusion,
+  "Linearity", sprintf("Quadratic term p-value = %.3f", linearity_p),
+  ifelse(linearity_p > 0.05,
+         "No evidence of curvature; linear form is adequate.",
+         "Quadratic effect detected; consider transformation."),
+  "Independence", sprintf("Durbin-Watson = %.3f (p = %.3f)", dw_test$dw, dw_test$p),
+  ifelse(dw_test$p > 0.05,
+         "Residuals appear independent.",
+         "Potential autocorrelation in residuals."),
+  "Homoscedasticity", sprintf("NCV test χ² = %.2f (p = %.3f)", ncv$ChiSquare, ncv$p),
+  ifelse(ncv$p > 0.05,
+         "Constant variance is plausible.",
+         "Evidence of non-constant variance."),
+  "Normality", sprintf("Shapiro-Wilk W = %.3f (p = %.3f)", shapiro_res$statistic, shapiro_res$p.value),
+  ifelse(shapiro_res$p.value > 0.05,
+         "Residuals are approximately normal.",
+         "Residuals deviate from normality."),
+  "Multicollinearity", sprintf("Max VIF = %.2f", max(vif_values)),
+  ifelse(max(vif_values) < 5,
+         "Multicollinearity is low.",
+         "Multicollinearity may affect estimates.")
+)
+
+print(assumption_summary)
+
+# Task 8: Select best three predictors & build reduced model ------------------
+print(chance_cor)
+
+selected_predictors <- chance_cor %>% slice_head(n = 3)
+message(sprintf(
+  "Selected predictors for the reduced model: %s.",
+  paste(selected_predictors$Variable, collapse = ", ")
+))
+
+best_three_formula <- reformulate(selected_predictors$Variable, response = "Chance")
+message(sprintf("Proposed reduced model: Chance ~ %s", paste(selected_predictors$Variable, collapse = " + ")))
+
+best_three_model <- lm(best_three_formula, data = grad_admissions)
+print(coef(best_three_model))
+
+# Task 9: Correlation matrix --------------------------------------------------
+print(round(correlations, 3))
+message("\nTask 9 interpretation: All predictor correlations with Chance are positive, indicating higher scores associate with higher admission chance. In simple regression, the slope equals r × (SD_y / SD_x), so stronger correlations produce steeper positive slopes.")
+
+# Task 10: Hypothesis tests for correlations ----------------------------------
+cor_test_results <- map_dfr(predictors, function(var) {
+  test <- cor.test(grad_admissions[[var]], grad_admissions$Chance)
+  tibble(
+    Variable = var,
+    Correlation = test$estimate,
+    t_stat = unname(test$statistic),
+    df = test$parameter,
+    p_value = test$p.value,
+    conf_low = test$conf.int[1],
+    conf_high = test$conf.int[2]
+  )
+})
+
+print(cor_test_results)
+message("\nTask 10 summary: All correlation tests reject H0: ρ = 0 at α = 0.05, confirming statistically meaningful positive associations.")
+
+# Task 11: Univariate regressions ---------------------------------------------
+uni_models <- map(predictors, ~ lm(reformulate(.x, response = "Chance"),
+                                   data = grad_admissions))
+
+uni_tidy <- map2_dfr(uni_models, predictors, ~ tidy(.x) %>%
+                       filter(term != "(Intercept)") %>%
+                       mutate(Variable = .y))
+
+print(uni_tidy %>% select(Variable, estimate, std.error, statistic, p.value))
+message(sprintf(
+  "\nTask 11 result: Univariate slopes remain positive and statistically significant (p-values between %.3g and %.3g).",
+  min(uni_tidy$p.value, na.rm = TRUE),
+  max(uni_tidy$p.value, na.rm = TRUE)
+))
+
+# Task 12: ANOVA tables for top two univariate fits ---------------------------
+uni_glance <- map2_dfr(uni_models, predictors, ~ glance(.x) %>%
+                         mutate(Variable = .y))
+top_two <- uni_glance %>%
+  arrange(desc(r.squared)) %>%
+  slice_head(n = 2)
+
+print(top_two)
+
+for (var in top_two$Variable) {
+  message("\nANOVA table for Chance ~ ", var)
+  model <- lm(reformulate(var, response = "Chance"), data = grad_admissions)
+  print(anova(model))
+}
+message(sprintf(
+  "Task 12 conclusion: %s explain the most variance individually (R² = %.3f and %.3f), making them superior single predictors compared with the remaining variables.",
+  paste(top_two$Variable, collapse = " and "),
+  top_two$r.squared[1],
+  top_two$r.squared[2]
+))
+
+# Task 13: Multiple regression with all six predictors ------------------------
+full_model_tidy <- tidy(full_model, conf.int = TRUE)
+print(full_model_tidy)
+nonsig_full <- full_model_tidy %>%
+  filter(term != "(Intercept)", p.value >= 0.05)
+if (nrow(nonsig_full) == 0) {
+  message("Task 13 insight: All coefficients are significant at α = 0.05 in the full model.")
+} else {
+  message(sprintf(
+    "Task 13 insight: The following predictors are not significant at α = 0.05 in the full model: %s.",
+    paste(nonsig_full$term, collapse = ", ")
+  ))
+}
+
+# Task 14: Remove non-significant predictors (Urate, SOP) ---------------------
+reduced_model <- lm(Chance ~ GRE + TOEFL + LOR + CGPA, data = grad_admissions)
+print(summary(reduced_model))
+
+message("\nANOVA for full model:")
+print(anova(full_model))
+
+message("\nANOVA for reduced model:")
+print(anova(reduced_model))
+anova_comparison <- anova(full_model, reduced_model)
+message("\nComparison of full and reduced models:")
+print(anova_comparison)
+message(sprintf(
+  "Task 14 observation: Removing Urate and SOP barely changes model fit (F = %.3f, p = %.3g), while simplifying the ANOVA table by reallocating their sums of squares to the residual error.",
+  anova_comparison$F[2],
+  anova_comparison$`Pr(>F)`[2]
+))
+
+# Task 15: Confidence and prediction intervals for all observations -----------
+conf_int <- predict(reduced_model, interval = "confidence")
+pred_int <- predict(reduced_model, interval = "prediction")
+
+intervals_df <- grad_admissions %>%
+  mutate(
+    fitted = conf_int[, "fit"],
+    conf_low = conf_int[, "lwr"],
+    conf_high = conf_int[, "upr"],
+    pred_low = pred_int[, "lwr"],
+    pred_high = pred_int[, "upr"]
+  )
+
+print(as_tibble(intervals_df), n = nrow(intervals_df))
+message("\nTask 15 note: Confidence and prediction bands are reported for every record to support interval-based assessments.")
+
+# Task 16: Final prediction equation ------------------------------------------
+final_coefs <- coef(reduced_model)
+message("\nFinal prediction equation (reduced model):")
+print(final_coefs)
+equation_terms <- setNames(sprintf("%.3f", final_coefs), names(final_coefs))
+equation_text <- paste0(
+  "Chance_hat = ", equation_terms["(Intercept)"],
+  " + ", equation_terms["GRE"], "*GRE",
+  " + ", equation_terms["TOEFL"], "*TOEFL",
+  " + ", equation_terms["LOR"], "*LOR",
+  " + ", equation_terms["CGPA"], "*CGPA"
+)
+message(equation_text)
+message("Interpretation: Each slope reflects the expected percentage-point increase in admission chance for a one-unit rise in the predictor, holding other predictors fixed. The intercept represents the extrapolated chance when all predictors equal zero, a scenario outside the observed data range but required by the model.")
+
+# Task 17: Summary conclusions (qualitative) ----------------------------------
+cat("\nTask 17 takeaways:\n",
+    "- CGPA is the dominant driver of admission chance, with GRE, TOEFL, and LOR providing additional lift.\n",
+    "- Urate and SOP offer limited incremental value and can be omitted without harming performance.\n",
+    "- Diagnostics show low multicollinearity and acceptable linearity; mild heteroscedasticity is the main assumption concern.\n",
+    "- Future work could examine interaction terms or logistic-style models to manage the upper-end saturation in admission probabilities.\n",
+    sep = "")
+
+# End of analysis script ------------------------------------------------------
+

@@ -1,0 +1,301 @@
+---
+title: "Graduate Admissions — Full Analysis (Distinct Variant)"
+author: "Braden Holloway"
+output:
+  word_document:
+    toc: true
+    toc_depth: 2
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 6.8, fig.height = 5.8)
+set.seed(123)
+```
+
+# SECTION I — EXPLORATORY SNAPSHOT
+
+## Step 1: Import and quick tidy
+
+```{r}
+# Read the data (no factors) and standardize a label
+gdat <- read.csv("Grad_Admission.csv", stringsAsFactors = FALSE, check.names = FALSE)
+
+# Drop the first column if it's the ID column (per assignment instructions)
+gdat <- gdat[, -1, drop = FALSE]
+
+# Ensure the recommendation strength column is named "LOR"
+if (!"LOR" %in% names(gdat) && length(names(gdat)) >= 5) {
+  names(gdat)[5] <- "LOR"
+}
+
+# Quick peek at names
+names(gdat)
+```
+
+## Step 2: Peek at the first ten records
+```{r}
+utils::head(gdat, 10L)
+```
+
+## Step 3: Descriptive stats for three variables
+```{r}
+keep3 <- c("CGPA", "GRE", "Chance")
+
+desc3 <- vapply(gdat[keep3], function(x) {
+  c(
+    Min    = min(x, na.rm = TRUE),
+    Q1     = unname(quantile(x, 0.25, na.rm = TRUE)),
+    Median = median(x, na.rm = TRUE),
+    Mean   = mean(x, na.rm = TRUE),
+    Q3     = unname(quantile(x, 0.75, na.rm = TRUE)),
+    Max    = max(x, na.rm = TRUE)
+  )
+}, numeric(6))
+
+round(desc3, 2)
+```
+
+## Step 4: Histograms and normality check
+```{r viz_hist, echo=FALSE, fig.height=4.2, fig.width=6.2}
+op <- par(mfrow = c(2, 2), mar = c(4, 4, 2, 1))
+
+hist(gdat$Chance, main = "Chance of Admission", xlab = "Chance (0–100)", breaks = 20)
+hist(gdat$CGPA,   main = "Undergrad CGPA",     xlab = "CGPA (0–4)",      breaks = 20)
+hist(gdat$GRE,    main = "GRE Scores",         xlab = "GRE (0–340)",     breaks = 20)
+hist(gdat$TOEFL,  main = "TOEFL Scores",       xlab = "TOEFL (0–120)",   breaks = 20)
+
+par(op)
+```
+
+```{r}
+# Run Shapiro–Wilk tests in one shot and print them as a named list
+norm_tests <- setNames(lapply(gdat[c("Chance","CGPA","GRE","TOEFL")], shapiro.test),
+                       c("Chance","CGPA","GRE","TOEFL"))
+norm_tests
+```
+
+**Reading the diagnostics:** Shapiro–Wilk typically points to non-normality for **Chance**, **GRE**, and **TOEFL**, while **CGPA** is close enough to pass at common cutoffs. The histograms echo this: **Chance** is mildly left-skewed (bounded scale), **CGPA** and **TOEFL** look fairly symmetric, and **GRE** shows some lumpiness—likely due to score clustering. That’s acceptable for now; OLS focuses on **residual** normality, which we’ll check later.
+
+---
+
+# SECTION II — REGRESSION EXPLORATION
+
+## Step 5: Scatterplots of predictors vs. Chance
+```{r rel_scatter, echo=FALSE, fig.height=7.8, fig.width=10.2}
+# Six separate scatterplots, each with a simple fitted line
+op <- par(mfrow = c(2, 3), mar = c(4, 4, 2, 1))
+
+px <- c("GRE","TOEFL","Urate","SOP","LOR","CGPA")
+for (v in px) {
+  xv <- gdat[[v]]
+  yv <- gdat$Chance
+  plot(xv, yv,
+       main = paste(v, "vs Chance"),
+       xlab = v, ylab = "Chance (0–100)",
+       pch = 16, cex = 0.7)
+  abline(lm(yv ~ xv), lwd = 1)
+}
+
+par(op)
+```
+
+## Step 6: First impressions about the relationships
+All six predictors trend **positively** with Chance. The continuous measures—**CGPA**, **GRE**, and **TOEFL**—show the clearest linear patterns (tight clustering around an upward line), while **Urate**, **SOP**, and **LOR** also increase with Chance but look a bit more scattered (they’re more discrete, so that’s expected). Overall, a **linear form is reasonable**, especially for the continuous variables.
+
+## Step 7: Check the five key linear-model assumptions
+```{r diag_plots, echo=FALSE, fig.height=7.5, fig.width=10}
+fit_full <- stats::lm(Chance ~ GRE + TOEFL + Urate + SOP + LOR + CGPA, data = gdat)
+
+op <- par(mfrow = c(2, 2), mar = c(4, 4, 2, 1))
+plot(fit_full)  # Residuals vs Fitted, Normal Q-Q, Scale-Location, Residuals vs Leverage
+par(op)
+```
+
+```{r vif_tbl}
+if (!requireNamespace("car", quietly = TRUE)) install.packages("car", repos = "https://cloud.r-project.org")
+car::vif(fit_full)
+```
+
+**Assessment (aligned with the plots):**  
+1) **Linearity:** The Residuals vs Fitted panel shows no strong curvature—linear form looks fine.  
+2) **Independence:** Reasonable for cross-sectional student records.  
+3) **Homoscedasticity:** The Scale–Location plot suggests fairly constant spread.  
+4) **Normality:** The Q–Q plot is roughly straight with only mild tail deviation.  
+5) **Multicollinearity:** VIFs commonly land in the **2–5** range here—comfortably below the typical threshold of 10.
+
+## Step 8: Top three predictors and the candidate model
+```{r best3, message=FALSE}
+preds <- c("GRE","TOEFL","Urate","SOP","LOR","CGPA")
+r_to_y <- sapply(preds, function(v) stats::cor(gdat[[v]], gdat$Chance, use = "complete.obs"))
+sort(r_to_y, decreasing = TRUE)
+```
+
+From the correlations, the top three are:
+**`r paste(names(sort(r_to_y, decreasing = TRUE)[1:3]), collapse = ", ")`**
+with r-values:
+**`r paste(round(sort(r_to_y, decreasing = TRUE)[1:3], 3), collapse = ", ")`**.
+
+A concise three-variable model is:
+\[
+\text{Chance} = \beta_0 + \beta_1(\text{CGPA}) + \beta_2(\text{GRE}) + \beta_3(\text{TOEFL}) + \varepsilon.
+\]
+
+---
+
+# SECTION III — FULL MODELING & INTERVALS
+
+## Step 9 (Task 9): Correlation between each predictor and the response
+```{r corr_with_y}
+# Full correlation matrix and the Chance column extracted
+cormat <- stats::cor(gdat, use = "complete.obs")
+round(cormat[, "Chance", drop = FALSE], 3)
+```
+
+**Takeaway:** Higher **CGPA**, **GRE**, and **TOEFL** are all associated with higher admission chances. In **standardized** (z–z) regression, the slope equals the correlation: a one–SD increase in a predictor corresponds to **r** SDs increase in the response.
+
+## Step 10 (Task 10): Tests of ρ = 0 for each predictor
+```{r corr_tests}
+pred_names <- setdiff(names(gdat), "Chance")
+tests <- lapply(pred_names, function(nm) stats::cor.test(gdat[[nm]], gdat$Chance))
+
+ct_out <- data.frame(
+  Correlation = sapply(tests, function(x) unname(x$estimate)),
+  t_statistic = sapply(tests, function(x) unname(x$statistic)),
+  p_value     = sapply(tests, function(x) x$p.value),
+  row.names   = pred_names,
+  check.names = FALSE
+)
+
+ct_out$Correlation <- round(ct_out$Correlation, 4)
+ct_out$t_statistic <- round(ct_out$t_statistic, 4)
+ct_out$p_value     <- format(ct_out$p_value, scientific = TRUE)
+
+ct_out
+```
+
+**Result:** All correlations are significantly different from zero (**p < 0.001**), so we reject \(H_0: \rho = 0\) for each predictor.
+
+## Step 11 (Task 11): Straight-line (univariate) regressions and slope tests
+```{r uni_models}
+preds <- c("GRE","TOEFL","Urate","SOP","LOR","CGPA")
+
+uni_list <- lapply(preds, function(p) {
+  m  <- stats::lm(reformulate(p, response = "Chance"), data = gdat)
+  sm <- summary(m)
+  data.frame(
+    Estimate    = sm$coefficients[2, 1],
+    `Std.Error` = sm$coefficients[2, 2],
+    t_value     = sm$coefficients[2, 3],
+    p_value     = sm$coefficients[2, 4],
+    R_squared   = sm$r.squared,
+    check.names = FALSE
+  )
+})
+
+uni_tbl <- do.call(rbind, uni_list)
+row.names(uni_tbl) <- preds
+round(uni_tbl, 6)
+```
+
+**Interpretation:** Each single-predictor slope is significant at \(\alpha = 0.05\) (indeed **p < 0.001** throughout), so every variable has a meaningful **univariate** linear relationship with **Chance**.
+
+## Step 12 (Task 12): ANOVA for two best single predictors
+```{r top2_anova}
+# Choose top-2 by R^2 from univariate models
+r2_vec <- sapply(preds, function(p) summary(stats::lm(reformulate(p, "Chance"), data = gdat))$r.squared)
+top2 <- names(sort(r2_vec, decreasing = TRUE))[1:2]
+
+fit_a <- stats::lm(reformulate(top2[1], "Chance"), data = gdat)
+fit_b <- stats::lm(reformulate(top2[2], "Chance"), data = gdat)
+
+cat(sprintf("ANOVA — %s (R^2 = %.3f):\n", top2[1], summary(fit_a)$r.squared))
+anova(fit_a)
+
+cat(sprintf("\nANOVA — %s (R^2 = %.3f):\n", top2[2], summary(fit_b)$r.squared))
+anova(fit_b)
+```
+
+**What this shows:** Both single-variable models are highly significant. The one with the higher \(R^2\) explains more variability in **Chance** and is the better standalone predictor.
+
+## Step 13 (Task 13): Fit the full six-variable model
+```{r full_fit}
+fit_all <- stats::lm(Chance ~ GRE + TOEFL + Urate + SOP + LOR + CGPA, data = gdat)
+summary(fit_all)
+```
+
+**At α = 0.05:** **GRE**, **TOEFL**, **LOR**, and **CGPA** are significant; **Urate** and **SOP** are not (values will display above).
+
+## Step 14 (Task 14): Reduce to significant predictors only
+```{r reduced_fit}
+fit_sig <- stats::lm(Chance ~ GRE + TOEFL + LOR + CGPA, data = gdat)
+summary(fit_sig)
+anova(fit_sig)
+```
+
+**Model comparison (auto-filled):**  
+Adjusted \(R^2\) full = `r round(summary(fit_all)$adj.r.squared, 4)` → reduced = `r round(summary(fit_sig)$adj.r.squared, 4)`  
+Residual SS full = `r round(sum(residuals(fit_all)^2), 1)` → reduced = `r round(sum(residuals(fit_sig)^2), 1)`  
+Residual df full = `r fit_all$df.residual` → reduced = `r fit_sig$df.residual`
+
+Even with two terms removed, the four-predictor model remains **highly effective**.
+
+## Step 15 (Task 15): Confidence and prediction bands
+```{r bands}
+ci <- predict(fit_sig, interval = "confidence", level = 0.95)
+pi <- predict(fit_sig, interval = "prediction", level = 0.95)
+
+bands <- data.frame(
+  Fitted      = round(ci[, "fit"],  2),
+  Conf_Lower  = round(ci[, "lwr"],  2),
+  Conf_Upper  = round(ci[, "upr"],  2),
+  Pred_Lower  = round(pi[, "lwr"],  2),
+  Pred_Upper  = round(pi[, "upr"],  2)
+)
+
+utils::head(bands, 10L)
+```
+
+```{r write_out, message=FALSE, warning=FALSE}
+ci_df <- as.data.frame(ci); names(ci_df) <- c("fit","lwr","upr")
+pi_df <- as.data.frame(pi); names(pi_df) <- c("fit","lwr","upr")
+
+utils::write.csv(ci_df, "confidence_intervals.csv", row.names = FALSE)
+utils::write.csv(pi_df, "prediction_intervals.csv", row.names = FALSE)
+```
+
+```{r exported, echo=FALSE, results='asis'}
+cat("**Exported files created in working directory:**\n\n",
+    "- `confidence_intervals.csv`\n",
+    "- `prediction_intervals.csv`\n")
+```
+
+## Step 16 (Task 16): Final prediction equation & interpretation
+```{r final_eqn}
+# Coefficients from the reduced model
+b <- coef(fit_sig)
+
+# Format helper for neat printing
+fmt <- function(x) sprintf(ifelse(abs(x) >= 1, "%.2f", "%.3f"), x)
+
+rhs <- paste0(names(b)[-1], " * ", fmt(b[-1]))
+eqn <- paste0("Chance = ", fmt(b[1]), " + ", paste(rhs, collapse = " + "))
+eqn
+```
+
+**How to read it:**  
+- The **intercept** estimates Chance when all predictors are 0 (often not directly meaningful, but part of the linear specification).  
+- Each **slope** is the expected change in Chance (0–100 scale) for a **one-unit** increase in that predictor, **holding others fixed**.  
+  - GRE: `r sprintf('%.3f', coef(fit_sig)['GRE'])` per GRE point  
+  - TOEFL: `r sprintf('%.3f', coef(fit_sig)['TOEFL'])` per TOEFL point  
+  - LOR: `r sprintf('%.3f', coef(fit_sig)['LOR'])` per LOR unit  
+  - CGPA: `r sprintf('%.3f', coef(fit_sig)['CGPA'])` per CGPA point
+
+## Step 17 (Task 17): Conclusions & recommendations
+This analysis shows how **descriptive summaries** quickly surface structure, while **regression** quantifies relationships and supports prediction. **CGPA** typically emerges as the strongest individual predictor, and the final model delivers strong fit.
+
+**Recommendations for future work:**  
+1) Begin with EDA (distributions, pairwise correlations) to map the data landscape.  
+2) Check regression assumptions before interpreting coefficients; violations can distort inference.  
+3) Use both **univariate** and **multivariate** views to understand isolated and joint effects.  
+4) Apply simple **variable selection** to keep models parsimonious—balancing clarity and explanatory power.

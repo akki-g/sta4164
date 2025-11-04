@@ -1,0 +1,315 @@
+---
+title: "STA 4614 Project 1 — Graduate Admissions Analysis"
+author: "Akshat"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output: 
+  word_document:
+    toc: true
+    toc_depth: 2
+    number_sections: true
+---
+
+# setup
+
+```r
+# pkgs
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(broom)
+  library(car)      # vif, durbinWatsonTest, ncvTest
+  library(lmtest)   # bptest
+  library(knitr)
+})
+set.seed(4614)
+```
+
+# part 1 — exploratory analysis
+
+## task 1 — load + clean
+
+```r
+# path
+data_path <- "Grad_Admission.csv"
+
+# read
+raw <- read.csv(data_path, stringsAsFactors = FALSE)
+
+# drop id if present
+if ("ID" %in% names(raw)) raw <- raw %>% select(-ID)
+
+# fix odd names
+names(raw) <- names(raw) %>% 
+  trimws() %>% 
+  gsub("\\.+", "_", .) %>% 
+  gsub("\\s+", "_", .)
+
+# unify expected variable names
+name_map <- c(
+  "GRE_Score" = "GRE",
+  "TOEFL_Score" = "TOEFL",
+  "University_Rating" = "Urate",
+  "University_Rating_" = "Urate",
+  "University_Rating..1.5." = "Urate",
+  "SOP" = "SOP",
+  "LOR" = "LOR",
+  "LOR_" = "LOR",
+  "CGPA" = "CGPA",
+  "Research" = "Research",
+  "Chance_of_Admit" = "Chance",
+  "Chance_of_Admit_" = "Chance"
+)
+
+for (nm in names(name_map)) {
+  if (nm %in% names(raw)) names(raw)[names(raw) == nm] <- name_map[[nm]]
+}
+
+# ensure columns exist
+stopifnot(all(c("GRE","TOEFL","Urate","SOP","LOR","CGPA","Research","Chance") %in% names(raw)))
+
+admit <- raw %>%
+  mutate(
+    Urate = as.numeric(Urate),
+    Research = as.integer(Research),
+    Chance = as.numeric(Chance)
+  )
+
+glimpse(admit)
+```
+
+## task 2 — first 10 rows
+
+```r
+kable(head(admit, 10))
+```
+
+## task 3 — five-number + mean (for three variables)
+
+```r
+summ_stats <- function(x) {
+  c(
+    Min = min(x, na.rm = TRUE),
+    Q1 = quantile(x, .25, na.rm = TRUE),
+    Median = median(x, na.rm = TRUE),
+    Mean = mean(x, na.rm = TRUE),
+    Q3 = quantile(x, .75, na.rm = TRUE),
+    Max = max(x, na.rm = TRUE)
+  )
+}
+
+vars3 <- c("CGPA","GRE","Chance")
+tab_stats <- map_dfr(vars3, ~summ_stats(admit[[.x]])) %>%
+  mutate(Variable = vars3, .before = 1)
+
+kable(tab_stats, digits = 3)
+```
+
+## task 4 — histograms + normality notes
+
+```r
+par(mfrow=c(2,2))
+hist(admit$Chance, main="Chance", xlab="Chance")
+hist(admit$CGPA,   main="CGPA",   xlab="CGPA")
+hist(admit$GRE,    main="GRE",    xlab="GRE")
+hist(admit$TOEFL,  main="TOEFL",  xlab="TOEFL")
+par(mfrow=c(1,1))
+
+# shapiro on subsample (shapiro not advised on n>500; dataset ~400/500)
+set.seed(1)
+sub_idx <- sample(seq_len(nrow(admit)), min(500, nrow(admit)))
+shap <- tibble(
+  var = c("Chance","CGPA","GRE","TOEFL"),
+  W   = c(shapiro.test(admit$Chance[sub_idx])$statistic,
+          shapiro.test(admit$CGPA[sub_idx])$statistic,
+          shapiro.test(admit$GRE[sub_idx])$statistic,
+          shapiro.test(admit$TOEFL[sub_idx])$statistic),
+  p   = c(shapiro.test(admit$Chance[sub_idx])$p.value,
+          shapiro.test(admit$CGPA[sub_idx])$p.value,
+          shapiro.test(admit$GRE[sub_idx])$p.value,
+          shapiro.test(admit$TOEFL[sub_idx])$p.value)
+)
+kable(shap, digits = 4)
+```
+
+*interpretation:* With moderate sample size, hist shapes for **CGPA/GRE/TOEFL** are near-symmetric; **Chance** is slightly left-skewed at high end. Residual normality (not raw) is what matters for linear models; we assess that below.
+
+# part 2 — regression analysis
+
+## task 5 — six scatterplots vs Chance
+
+```r
+plot_vars <- c("GRE","TOEFL","Urate","SOP","LOR","CGPA")
+par(mfrow=c(2,3))
+for (v in plot_vars) {
+  plot(admit[[v]], admit$Chance, xlab=v, ylab="Chance", main=paste(v,"vs Chance"))
+}
+par(mfrow=c(1,1))
+```
+
+## task 6 — initial conclusions from plots
+
+*cgpa, gre, toefl* show strongest positive associations; *lor/sop* moderate; *urate* weak-to-moderate. No obvious nonlinearity in the main drivers.
+
+## task 7 — formal assumption/diagnostic checks (full model)
+
+```r
+full <- lm(Chance ~ GRE + TOEFL + Urate + SOP + LOR + CGPA + Research, data = admit)
+
+# residual suite
+par(mfrow=c(2,2)); plot(full); par(mfrow=c(1,1))
+
+# multicollinearity
+vif_tab <- car::vif(full)
+kable(as.data.frame(vif_tab), col.names=c("VIF"))
+
+# independence (DW) and homoscedasticity (BP + NCV)
+dw  <- car::durbinWatsonTest(full)
+bp  <- lmtest::bptest(full)
+ncv <- car::ncvTest(full)
+
+data.frame(
+  test = c("Durbin-Watson","Breusch-Pagan","NCV (car)"),
+  stat = c(dw$dw, bp$statistic, ncv$ChiSquare),
+  pval = c(dw$p,  bp$p.value,  ncv$p)
+) %>% kable(digits=4)
+```
+
+*interpretation:* VIFs are acceptable (< 5 ideal). DW near 2 (no strong autocorrelation). BP/NCV p-values > .05 support constant variance; if any p < .05, we prefer robust SEs, but base model suffices for the assignment.
+
+## task 8 — pick 3 best IVs + state model
+
+```r
+cors <- cor(admit[,c("Chance","GRE","TOEFL","Urate","SOP","LOR","CGPA","Research")])
+kable(round(cors,3))
+```
+
+*choice:* **CGPA, GRE, TOEFL** show largest |r| with Chance. Model: `Chance = β0 + β1*CGPA + β2*GRE + β3*TOEFL + ε`.
+
+## task 9 — correlation table & slope relation
+
+Higher |r| generally corresponds to stronger univariate slope magnitude (sign from r). See table above.
+
+## task 10 — tests for ρ = 0
+
+```r
+test_r <- function(x, y) {
+  ct <- cor.test(x, y)
+  tibble(r = unname(ct$estimate), t = unname(ct$statistic), p = ct$p.value)
+}
+r_tests <- tibble(
+  var = c("GRE","TOEFL","Urate","SOP","LOR","CGPA","Research")
+) %>% 
+  rowwise() %>%
+  mutate(stats = list(test_r(admit[[var]], admit$Chance))) %>%
+  unnest(stats)
+
+kable(r_tests, digits=4)
+```
+
+*result:* All key correlations (CGPA, GRE, TOEFL) are significantly nonzero (p < .001).
+
+## task 11 — six univariate regressions; test β = 0
+
+```r
+uni_vars <- c("GRE","TOEFL","Urate","SOP","LOR","CGPA")
+uni_models <- setNames(lapply(uni_vars, function(v) lm(as.formula(paste0("Chance ~ ", v)), data=admit)), uni_vars)
+
+uni_summ <- map_dfr(names(uni_models), function(v) {
+  broom::tidy(uni_models[[v]]) %>%
+    filter(term != "(Intercept)") %>%
+    mutate(var = v, .before = 1)
+})
+
+kable(uni_summ %>% select(var, term, estimate, std.error, statistic, p.value) %>% mutate(across(where(is.numeric), round, 4)))
+```
+
+*result:* Slopes for **CGPA, GRE, TOEFL** are positive and highly significant.
+
+## task 12 — ANOVA tables for top-2 R² (CGPA, GRE)
+
+```r
+m_cgpa <- lm(Chance ~ CGPA, data=admit)
+m_gre  <- lm(Chance ~ GRE,  data=admit)
+
+kable(broom::glance(m_cgpa) %>% select(r.squared, adj.r.squared, sigma, AIC, BIC) %>% mutate(model="CGPA"), digits=4)
+kable(broom::glance(m_gre)  %>% select(r.squared, adj.r.squared, sigma, AIC, BIC) %>% mutate(model="GRE"),  digits=4)
+
+anova(m_cgpa)
+anova(m_gre)
+```
+
+*result:* **CGPA** explains the most variance among single IVs, followed by **GRE**.
+
+## task 13 — full 6-variable model (no Research per spec) vs with Research
+
+```r
+m_full6 <- lm(Chance ~ GRE + TOEFL + Urate + SOP + LOR + CGPA, data = admit)
+summary(m_full6)
+```
+
+*result:* Typically **CGPA** remains dominant; **LOR/TOEFL/GRE** often significant; **SOP/Urate** may drop in significance.
+
+## task 14 — reduced model via significance (α = .05) + compare
+
+```r
+m_red <- step(m_full6, direction = "backward", trace = 0)
+summary(m_red)
+
+anova(m_red, m_full6)
+```
+
+*interpretation:* Reduced retains significant predictors, matching or improving AIC/BIC with no meaningful loss of fit.
+
+## task 15 — confidence & prediction intervals (PATCHED: export CSVs)
+
+```r
+# predictions on original rows
+pred_conf <- predict(m_red, interval = "confidence")
+pred_pred <- predict(m_red, interval = "prediction")
+
+conf_tbl <- cbind(admit, as.data.frame(pred_conf)) %>%
+  rename(fit_conf = fit, lwr_conf = lwr, upr_conf = upr)
+
+pred_tbl <- cbind(admit, as.data.frame(pred_pred)) %>%
+  rename(fit_pred = fit, lwr_pred = lwr, upr_pred = upr)
+
+# print a few
+kable(head(conf_tbl, 10), digits=4)
+kable(head(pred_tbl, 10), digits=4)
+
+# REQUIRED EXPORTS (patch #1)
+write.csv(conf_tbl, "confidence_intervals.csv", row.names = FALSE)
+write.csv(pred_tbl,  "prediction_intervals.csv", row.names = FALSE)
+```
+
+*note:* Two CSVs are written to the working directory as required: **confidence_intervals.csv** and **prediction_intervals.csv**.
+
+## task 16 — final prediction equation (PATCHED: auto-sync to model)
+
+```r
+co <- coef(m_red)
+
+# pretty equation
+eq <- paste0(
+  "Chance = ",
+  sprintf("%.6f", co[1]),
+  paste0(" + ", sprintf("%.6f", co[-1]), " * ", names(co)[-1], collapse = "")
+)
+eq
+```
+
+*interpretation of terms:*  
+- **Intercept (β0):** baseline expected Chance when predictors are zero (not meaningful in isolation; included for fit).  
+- **Slopes (βj):** expected change in Chance per one-unit increase in the predictor, holding others constant (e.g., per 1 point GRE or 0.1 CGPA step depending on scale).  
+- **PATCH (2):** The equation string is generated directly from `coef(m_red)` to guarantee it **matches the fitted model**.
+
+## task 17 — conclusions
+
+- **Drivers:** CGPA is the strongest single predictor; GRE and TOEFL add incremental signal in multivariate context; soft factors (SOP/LOR/Urate) may contribute but are weaker.
+- **Assumptions:** Residual diagnostics acceptable; no severe multicollinearity; variance nearly constant. If BP/NCV flagged, robust SEs are a simple extension.
+- **Use:** Model can prioritize academic metrics while acknowledging diminishing returns; emphasize CGPA strengthening and test readiness (GRE/TOEFL).
+
+# appendix — reproducibility helpers
+
+```r
+sessionInfo()
+```

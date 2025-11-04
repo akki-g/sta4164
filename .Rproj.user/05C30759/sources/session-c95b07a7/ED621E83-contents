@@ -1,0 +1,269 @@
+---
+title: "Stats Method 3 Project 1"
+author: "Akshat Guduru"
+date: "`r Sys.Date()`"
+output:
+  word_document:
+    toc: true
+    toc_depth: 2
+    df_print: tibble
+fontsize: 11pt
+geometry: margin=1in
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(ggplot2)
+library(corrplot)
+```
+
+# PART 1: EXPLORATORY ANALYSIS
+
+## Task 1: Load Dataset
+
+```{r}
+admission_data <- read.csv("Grad_Admission.csv")
+admission_data <- admission_data[, -1]
+colnames(admission_data)[5] <- "LOR"
+```
+
+## Task 2: Print First Ten Observations
+
+```{r}
+head(admission_data, 10)
+```
+
+## Task 3: Summary Statistics for Three Selected Variables
+
+```{r}
+selected_vars <- admission_data[, c("CGPA", "GRE", "Chance")]
+summary_stats <- sapply(selected_vars, function(x) {
+  c(Min = min(x), 
+    Q1 = quantile(x, 0.25), 
+    Median = median(x), 
+    Mean = mean(x), 
+    Q3 = quantile(x, 0.75), 
+    Max = max(x))
+})
+round(summary_stats, 2)
+```
+
+## Task 4: Histograms and Normality Assessment
+
+```{r histogram_chance, echo=FALSE, fig.height=4, fig.width=6}
+par(mfrow=c(2,2))
+hist(admission_data$Chance, main="Distribution of Chance", 
+     xlab="Chance of Admission", col="lightblue", breaks=20)
+hist(admission_data$CGPA, main="Distribution of CGPA", 
+     xlab="CGPA", col="lightgreen", breaks=20)
+hist(admission_data$GRE, main="Distribution of GRE", 
+     xlab="GRE Score", col="lightcoral", breaks=20)
+hist(admission_data$TOEFL, main="Distribution of TOEFL", 
+     xlab="TOEFL Score", col="lightyellow", breaks=20)
+```
+
+```{r}
+shapiro.test(admission_data$Chance)
+shapiro.test(admission_data$CGPA)
+shapiro.test(admission_data$GRE)
+shapiro.test(admission_data$TOEFL)
+```
+
+The Shapiro-Wilk tests indicate that Chance (p < 0.001), GRE (p < 0.001), and TOEFL (p = 0.001) deviate from normality, while CGPA (p = 0.067) appears approximately normal. The histograms show that Chance has a slight left skew, CGPA and TOEFL are relatively symmetric, and GRE shows some irregularity in its distribution.
+
+# PART 2: REGRESSION ANALYSIS
+
+## Task 5: Scatter Plots of Independent Variables Against Chance
+
+```{r scatterplots, echo=FALSE, fig.height=8, fig.width=10}
+par(mfrow=c(2,3))
+plot(admission_data$GRE, admission_data$Chance, main="GRE vs Chance", 
+     xlab="GRE Score", ylab="Chance of Admission", pch=20, col="blue")
+plot(admission_data$TOEFL, admission_data$Chance, main="TOEFL vs Chance", 
+     xlab="TOEFL Score", ylab="Chance of Admission", pch=20, col="blue")
+plot(admission_data$Urate, admission_data$Chance, main="University Rating vs Chance", 
+     xlab="University Rating", ylab="Chance of Admission", pch=20, col="blue")
+plot(admission_data$SOP, admission_data$Chance, main="SOP vs Chance", 
+     xlab="SOP Strength", ylab="Chance of Admission", pch=20, col="blue")
+plot(admission_data$LOR, admission_data$Chance, main="LOR vs Chance", 
+     xlab="LOR Strength", ylab="Chance of Admission", pch=20, col="blue")
+plot(admission_data$CGPA, admission_data$Chance, main="CGPA vs Chance", 
+     xlab="CGPA", ylab="Chance of Admission", pch=20, col="blue")
+```
+
+## Task 6: Initial Conclusions About Relationships
+
+All six independent variables show positive relationships with the Chance of admission. CGPA, GRE, and TOEFL exhibit strong linear relationships with relatively tight clustering around a potential regression line. University Rating, SOP, and LOR show positive trends but with more dispersion due to their discrete nature. The linearity assumption appears reasonable for all variables, particularly for the continuous measures.
+
+## Task 7: Validation of Five Major Linear Regression Assumptions
+
+```{r assumptions, echo=FALSE, fig.height=8, fig.width=10}
+full_model <- lm(Chance ~ GRE + TOEFL + Urate + SOP + LOR + CGPA, data=admission_data)
+par(mfrow=c(2,2))
+plot(full_model)
+```
+
+```{r}
+library(car)
+vif(full_model)
+```
+
+Here I'm using a Variance Inflation Factor test, to detect possible multicollinearity to test for the major regression assumptions.
+
+The regression assumptions are evaluated as follows: 
+
+(1) Linearity: The Residuals vs Fitted plot shows no clear pattern, supporting linearity. 
+
+(2) Independence: Assumed satisfied given the nature of individual student records. 
+
+(3) Homoscedasticity: The Scale-Location plot shows relatively constant spread of residuals. 
+
+(4) Normality: The Q-Q plot shows residuals follow approximately normal distribution with minor deviations at tails. 
+
+(5) No multicollinearity: VIF values range from 2.4 to 5.2, all below 10, indicating acceptable multicollinearity levels.
+
+## Task 8: Best Three Independent Variables and Model
+
+```{r}
+cor_matrix <- cor(admission_data[, -7], admission_data$Chance)
+cor_matrix[order(abs(cor_matrix), decreasing = TRUE), , drop=FALSE]
+```
+
+Based on correlation analysis, the three best predictors are CGPA (0.873), GRE (0.803), and TOEFL (0.792). Thus, the best 3-variable model would be: Chance = β₀ + β₁(CGPA) + β₂(GRE) + β₃(TOEFL) + ε
+
+## Task 9: Correlation Table Between All Variables and Response
+
+```{r}
+correlation_table <- cor(admission_data)
+round(correlation_table[,"Chance", drop=FALSE], 3)
+```
+
+The correlation coefficients reveal that CGPA has the strongest relationship with Chance (r = 0.873), followed by GRE (0.803) and TOEFL (0.792). These positive correlations indicate that higher values in these predictors are associated with increased admission chances. The correlation coefficient directly relates to the slope in standardized regression, where a one standard deviation increase in the predictor corresponds to r standard deviations change in the response. Since each predictor has a positive r value, each of them on their own, have a positive linear relationship with Chance of admission.
+
+## Task 10: Hypothesis Testing for Correlation Coefficients
+
+```{r}
+n <- nrow(admission_data)
+cor_values <- cor(admission_data[, -7], admission_data$Chance)
+t_stats <- cor_values * sqrt(n - 2) / sqrt(1 - cor_values^2)
+p_values <- 2 * pt(abs(t_stats), df = n - 2, lower.tail = FALSE)
+cor_test_results <- data.frame(
+  Correlation = round(cor_values, 4),
+  t_statistic = round(t_stats, 4),
+  p_value = format(p_values, scientific = TRUE)
+)
+cor_test_results
+```
+
+All correlation coefficients are significantly different from zero (p < 0.001), rejecting H₀: p = 0 for each predictor. This means that each predictor, on its own, has a detectable linear relationship with the Chance variable. 
+
+## Task 11: Univariate Regression Models and Hypothesis Testing
+
+```{r}
+predictors <- c("GRE", "TOEFL", "Urate", "SOP", "LOR", "CGPA")
+univariate_results <- data.frame()
+
+for(pred in predictors) {
+  model <- lm(as.formula(paste("Chance ~", pred)), data = admission_data)
+  coef_summary <- summary(model)$coefficients[2, ]
+  r_squared <- summary(model)$r.squared
+  univariate_results <- rbind(univariate_results, 
+    c(coef_summary, R_squared = r_squared))
+}
+
+rownames(univariate_results) <- predictors
+colnames(univariate_results) <- c("Estimate", "Std.Error", "t_value", "p_value", "R_squared")
+univariate_results
+```
+
+All β coefficients are significantly different from zero at a = 0.05 (as each regression model had p < 0.001), indicating each predictor individually has a significant linear relationship with Chance. R² ordering matches the correlations: CGPA (0.763) > GRE (0.644) > TOEFL (0.627) > Urate (0.506) > SOP (0.457) > LOR (0.449). Thus, individually, CGPA explains the largest share of variance in Chance.
+
+## Task 12: ANOVA Tables for Two Variables with Highest R-squared
+
+```{r}
+model_cgpa <- lm(Chance ~ CGPA, data = admission_data)
+model_gre <- lm(Chance ~ GRE, data = admission_data)
+
+cat("ANOVA Table for CGPA (R² = 0.762):\n")
+anova(model_cgpa)
+
+cat("\nANOVA Table for GRE (R² = 0.644):\n")
+anova(model_gre)
+```
+
+The ANOVA tables confirm that both CGPA and GRE models are highly significant (F-statistics: 1272.1 and 719.8 respectively, p < 0.001). CGPA explains 76.2% of variance compared to GRE's 64.4%, indicating CGPA is the better single predictor. The regression sum of squares for CGPA (61898) exceeds that of GRE (52273), meaning that CGPA provides much greater explanatory power than GRE as a single predictor, but both models are highly significant.
+
+## Task 13: Full Model with All Six Variables
+
+```{r}
+full_model <- lm(Chance ~ GRE + TOEFL + Urate + SOP + LOR + CGPA, data = admission_data)
+summary(full_model)
+anova(full_model)
+```
+
+In the full model, the coefficients for GRE, TOEFL, LOR, and CGPA are statistically significant at the 5 percent level, while Urate and SOP are not. The overall fit is strong, with R squared near 0.799, adjusted R squared near 0.796, and residual standard error about 6.45. This indicates that the testing variables and the letter rating together capture most of the explained variation in Chance, while the two nonsignificant ratings do not add enough unique information once the stronger variables are included.
+
+## Task 14: Reduced Model with Only Significant Variables
+
+```{r}
+reduced_model <- lm(Chance ~ GRE + TOEFL + LOR + CGPA, data = admission_data)
+summary(reduced_model)
+anova(reduced_model)
+```
+
+The reduced model is the better choice because it drops Urate and SOP, which were not significant, while keeping fit essentially unchanged. The adjusted R-squared is about the same (0.7957 -> 0.7959), the residual standard error improves slightly (6.446 -> 6.442), and all remaining predictors are significant at alpha = 0.05. We also gained two degrees of freedom and a simpler, more interpretable model with less risk of overfitting. The key coefficients shift only modestly after removing the noise variables (GRE 0.227 -> 0.231, TOEFL 0.276 -> 0.293, LOR 2.278 -> 2.396, CGPA 30.014 -> 30.740), which supports the idea that the reduced model keeps the signal and drops unnecessary covariates.
+
+
+## Task 15: Confidence and Prediction Bands
+
+```{r}
+conf_intervals <- predict(reduced_model, interval = "confidence", level = 0.95)
+pred_intervals <- predict(reduced_model, interval = "prediction", level = 0.95)
+
+results_table <- data.frame(
+  Fitted = round(conf_intervals[,1], 2),
+  Conf_Lower = round(conf_intervals[,2], 2),
+  Conf_Upper = round(conf_intervals[,3], 2),
+  Pred_Lower = round(pred_intervals[,2], 2),
+  Pred_Upper = round(pred_intervals[,3], 2)
+)
+
+head(results_table, 10)
+```
+
+```{r message=FALSE, warning=FALSE}
+conf_df <- as.data.frame(conf_intervals)
+pred_df <- as.data.frame(pred_intervals)
+
+colnames(conf_df) <- c("fit","lwr","upr")
+colnames(pred_df) <- c("fit","lwr","upr")
+
+write.csv(conf_df, "confidence_intervals.csv", row.names = FALSE)
+write.csv(pred_df, "prediction_intervals.csv", row.names = FALSE)
+```
+
+The interval results shows narrow 95 percent confidence intervals around the fitted means and wider 95 percent prediction intervals for new responses. For example, one of the rows had a fitted value of 64.5, a confidence interval of about 63.6 to 65.4, and a prediction interval of about 51.8 to 77.2. The wider prediction intervals are expected as they incorporate both mean estimation uncertainty and irreducible outcome variability.
+
+## Task 16: Final Prediction Equation and Interpretation
+
+```{r}
+# exact coeffs from the reduced model
+coefs <- coef(reduced_model)
+
+# build a clean, human-readable equation string
+fmt <- function(x) sprintf(ifelse(abs(x) >= 1, "%.2f", "%.3f"), x)
+terms <- paste0(names(coefs)[-1], " * ", fmt(coefs[-1]))
+equation <- paste0("Chance = ", fmt(coefs[1]), " + ", paste(terms, collapse=" + "))
+equation
+```
+
+Final (reduced) model equation: 
+Chance = −146.25 + 0.231xGRE + 0.293xTOEFL + 2.40xLOR + 30.74xCGPA. 
+
+The intercept is a baseline at zero predictor values (not very meaningful in practice). Each slope is the expected change in Chance per one-unit increase in that predictor holding the others constant; e.g., +0.231 per GRE point, +0.293 per TOEFL point, +2.40 per LOR point, +30.74 per CGPA point.
+  
+## Task 17: Conclusions and Recommendations
+
+The analysis shows that CGPA has the strongest individual relationship with admission Chance (=76% of variance explained), with GRE and TOEFL next. In the multivariable setting, the full six-predictor model fits well (R² = 0.80, adj. R² = 0.796), but Urate and SOP are not statistically significant once CGPA, GRE, TOEFL, and LOR are included. The reduced model retaining CGPA, GRE, TOEFL, and LOR preserves virtually all explained varience (adj. R² = 0.796), with expected positive coefficients and assumptions met (no major departures from linearity or homoscedasticity and moderate multicollinearity). Confidence intervals around mean predictions are narrow, while prediction intervals for individual outcomes are wider, reflecting applicant-level variability.
+
+For future data work, I’d focus on collecting richer versions of the coarse ratings. Instead of single 1-5 scores for SOP and LOR, I’d capture rubric-based writing components, recommender seniority, and simple counts of research, awards, or internships. If we’re pooling across programs or years, I’d also log program type and cohort so we can control for those differences cleanly. With those additions, the model will separate academic attainment from application quality more clearly and produce predictions that travel better across cohorts.
